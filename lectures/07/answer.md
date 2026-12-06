@@ -79,31 +79,50 @@
 
 <!-- 基礎・実装・発展1・発展2の順に進め、できたところまで書いて提出します。 -->
 
-- どこまで進んだか：基礎 / 実装 / 発展1 / 発展2
-- やったこと：
+- どこまで進んだか：基礎 / 実装 / 発展1（発展2 は未着手）
+- やったこと：基礎の動作確認と月額試算、モデルを Nova Lite から Nova Micro に変える実装、Lambda の接続先を手元の PC の Ollama に変える発展1
 - 基礎の記録（動作・公開範囲・構成・月額試算。実装・発展1・発展2 は下の欄に書きます）：
-- AI ツールを使った箇所と、自分で確かめた範囲：
+  - 動作：Lambda のログで、`Using model: us.amazon.nova-lite-v1:0`、1 回目の質問は入力 3・出力 49 トークン、実行時間 約 2.7 秒（起動直後。起動済みなら約 0.7 秒）を確かめた。
+  - 公開範囲：画面の URL（CloudFront）は誰でも開けるが、ログインできるのは `allowed_emails` のアドレスだけ（Create Account のタブはない）。API はログインのトークンがないと 401 で、Lambda まで届かない。
+  - 構成：画面の配信 = CloudFront、画面ファイル = S3、認証 = Cognito、API の入口 = API Gateway（`aws_api_gateway_*`）、処理 = Lambda（`aws_lambda_function.chat`）、回答の生成 = Bedrock（`aws_iam_role_policy.chat_lambda_bedrock` で呼ぶ権限を付けている）、ログ = CloudWatch Logs（`aws_cloudwatch_log_group.chat_lambda`）。
+  - 月額試算（仮定の積み上げ。単価は Bedrock の料金ページで要確認）：利用者 100 人 × 1 日 10 回 × 20 日 = 20,000 回。1 回あたり入力 500・出力 150 トークンと仮定（会話を続けると入力が増える。ログでは、20 件の履歴で入力が約 3,000 で頭打ちになった）。Nova Lite の単価を入力 $0.06 / 100 万トークン、出力 $0.24 / 100 万トークンとすると、入力 1,000 万 × 0.06 + 出力 300 万 × 0.24 = $0.6 + $0.72 = 約 $1.3 / 月。ほかのサービスは無料利用枠を引く前の金額を別に確かめる。
+- AI ツールを使った箇所と、自分で確かめた範囲：Claude Code に、コードの読み取り、変更案、Terraform の plan / apply の実行を任せた。plan の差分は自分でも読み、削除や置き換えがないことを確かめてから適用した。パスワードは AI に見せず、自分で Secrets Manager に入力した。
 - 気づき・疑問：
+  - 安いモデルほど、日本語の質が落ちた（Nova Micro、手元の qwen2.5:1.5b）。料金・速さ・質はトレードオフだとわかった。
+  - 「接続先を変える」は、接続・認証・入力・出力・上限・時間の 6 つを合わせる作業で、失敗の手がかり（401 など）から、どこが合っていないかを絞れた。
+  - 疑問：クラス全員が使ったときの全体の料金と、Nova Lite がほかのモデルよりなぜ速いのか。
 
 ### 実装 の記録
 
 <!-- 実装まで進んだら書きます。 -->
 
-- 変更したところと理由：
-- plan の差分（最後の行と、変わるリソース）：
-- 変更の前後の結果（同じ質問での違い）：
-- 戻し方と、戻した結果：
+- 変更したところと理由：`terraform.tfvars` の `model_id` を `us.amazon.nova-lite-v1:0` から `us.amazon.nova-micro-v1:0` に変えた。1 か所だけの変更で、前後を比べやすく、料金も下がる可能性があるため。
+- plan の差分（最後の行と、変わるリソース）：`Plan: 0 to add, 1 to change, 0 to destroy.` 変わるのは `aws_lambda_function.chat` の環境変数 `MODEL_ID`（`us.amazon.nova-lite-v1:0` -> `us.amazon.nova-micro-v1:0`）だけ（update in-place）。`Apply complete! Resources: 0 added, 1 changed, 0 destroyed.`
+- 変更の前後の結果（同じ質問での違い）：「桃太郎の話を3行で教えて」を、Lambda を直接呼んで 2 回ずつ送った（画面のログインは使っていない）。
+
+| | Nova Lite | Nova Micro |
+|---|---|---|
+| ログの `Using model` | us.amazon.nova-lite-v1:0 | us.amazon.nova-micro-v1:0 |
+| 出力トークン | 72 / 70 | 86 / 95 |
+| 実行時間（起動直後 / 起動済み） | 3069 ms / 700 ms | 2766 ms / 801 ms |
+| 回答 | 自然な 3 行 | 「無事故無災害に」など、少し不自然な日本語 |
+
+実行時間は 1 回ずつの測定で、差は言えない。Micro のほうが日本語が崩れた。
+
+- 戻し方と、戻した結果：`terraform.tfvars` の `model_id` を Lite に書き直し、plan（`Plan: 0 to add, 1 to change, 0 to destroy.`）と apply をやり直した。そのあとの `terraform plan` は `No changes.`。
 
 ### 発展1 の記録
 
 <!-- 発展1 まで進んだら書きます。API キーは書きません。 -->
 
-- 接続先と、使ったモデル：
-- API の仕様（認証・リクエストとレスポンスの形）：
-- API キーの渡し方：
+- 接続先と、使ったモデル：B（手元の PC で動かす LLM）。Ollama ＋ ngrok、モデルは `qwen2.5:1.5b`。（Gemini API も `curl` で最小の 1 リクエストを通して仕様を確かめたが、Lambda には接続していない）
+- API の仕様（認証・リクエストとレスポンスの形）：`POST <公開URL>/api/chat`。認証は HTTP Basic（ngrok の入口で確認し、通らないと 401 で PC まで届かない）。リクエストは `{"model", "messages":[{"role","content"}], "stream":false, "options":{...}}`、回答は `message.content`。履歴の形（`user` / `assistant`、`content` は文字列）は画面の履歴と同じで、変換が少なくて済んだ。
+- API キーの渡し方：「ユーザー名:パスワード」を、Terraform を通さずに AWS CLI で Secrets Manager に保存した（`read -s` で入力し、画面と履歴に残さない）。`lambda.tf` で、シークレットの読み取り権限（`secretsmanager:GetSecretValue`、そのシークレットだけ）と、ARN を渡す環境変数を足した。Lambda は最初の 1 回だけ読んで、グローバル変数に入れる。公開 URL は書かない。
 - 観測した失敗と、その原因・修正の根拠：
-- 動作の結果（Lambda のログなど）：
-- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：
+  - 1 回目は HTTP 401（認証）。ログは `Ollama HTTP error: 401`。シークレットの読み取りは成功していたので、Lambda は PC の入口まで届いて、鍵を断られたとわかった。入力した「ユーザー名:パスワード」が、ngrok に設定したものと合っていないと考え、`put-secret-value` で入れ直した。
+  - Lambda は鍵を最初の 1 回だけ読んで覚えるので、設定を更新して Lambda を起動し直させてから、もう一度送った。
+- 動作の結果（Lambda のログなど）：入れ直したあと、`Using model: qwen2.5:1.5b`、`Ollama response: {...}` が出て、200 で返った。実行時間は 11.7 秒（初回。モデルの読み込み）と 3.6 秒。回答は桃太郎として正しくなかった（1.5B の小さなモデルのため）。plan は `Plan: 1 to add, 1 to change, 0 to destroy.`（シークレットの読み取り権限の追加と、Lambda の更新）。
+- 元に戻した結果（発展2 に進む場合。plan の最後の行と、ログの `Using model:`）：`Plan: 0 to add, 1 to change, 1 to destroy.`（Lambda の環境変数を戻し、読み取り権限を削除）。apply のあとの plan は `No changes.`。ログは `Using model: us.amazon.nova-lite-v1:0` に戻った。
 
 ### 発展2 の記録
 
